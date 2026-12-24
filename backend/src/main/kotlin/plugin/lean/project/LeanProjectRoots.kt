@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import plugin.lean.language.LeanIcons
+import plugin.lean.lsp.LeanLspProjectService
 import plugin.lean.rpc.LeanConfiguration
 import plugin.lean.toolchain.LeanToolchainService
 import plugin.lean.toolchain.execute
@@ -181,6 +182,8 @@ internal class LeanProjectRoots(private val project: Project, scope: CoroutineSc
                 before?.sourceRoots.orEmpty(), after?.sourceRoots.orEmpty(), "Lean sources: $workspace"
             )
         }
+        // An editor can open before source discovery finishes, including on project restore.
+        if (previous != current) project.service<LeanLspProjectService>().ensureOpenWorkspaces()
         for ((workspace, message) in errors) {
             if (failures[workspace] == message) continue
             NotificationGroupManager.getInstance().getNotificationGroup("Lean")

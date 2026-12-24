@@ -25,6 +25,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.util.messages.Topic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.future.await
@@ -35,14 +36,30 @@ import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.TextDocumentItem
 import org.eclipse.lsp4j.jsonrpc.Endpoint
 import plugin.lean.project.LeanProjectRoots
+import plugin.lean.project.LeanSourceLibrary
 import plugin.lean.toolchain.LeanToolchainService
 import plugin.lean.tooling.LeanWorkspace
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 
-/** Owns server scopes. Every open Lean file belongs to exactly one nearest project/toolchain boundary. */
+/** A shared source keeps its original owner until the last view closes or the workspace drops it. */
+internal fun libraryOwner(
+    file: VirtualFile,
+    libraries: List<LeanSourceLibrary>,
+    previous: Path?,
+    running: Set<Path>
+): Path? = libraries.asSequence()
+    .filter { it.contains(file) }
+    .map { it.workspace }
+    .minWithOrNull(compareBy<Path>({ it != previous }, { it !in running }, { it }))
+
+/** Project files use their nearest boundary. Library files use a workspace that discovered them. */
 @Service(Service.Level.PROJECT)
 internal class LeanLspProjectService(private val project: Project, private val scope: CoroutineScope) : Disposable {
+    @Volatile
+    var libraryOwners: Map<VirtualFile, Path> = emptyMap()
+        private set
+
     init {
         val connection = project.messageBus.connect(this)
         connection.subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
@@ -107,18 +124,37 @@ internal class LeanLspProjectService(private val project: Project, private val s
     fun openWorkspaceDescriptors(): List<LeanLspClientDescriptor> {
         if (!project.service<LeanToolchainService>().configuration.enabled) return emptyList()
         val files = FileEditorManager.getInstance(project).openFiles.asList()
-        return workspacesFor(files).map(::descriptor)
+        val owners = libraryOwners
+        val parents = files.mapNotNull(owners::get).distinct().map { LeanWorkspace.discoverDirectory(it, it) }
+        return (workspacesFor(files) + parents).distinctBy { it.root() }.map(::descriptor)
     }
 
+    @Synchronized
     private fun refreshLibraryWorkspaces() {
-        val libraryWorkspaces = workspacesFor(FileEditorManager.getInstance(project).openFilesWithRemotes)
+        val files = FileEditorManager.getInstance(project).openFilesWithRemotes
+        val roots = project.service<LeanProjectRoots>()
+        val index = ProjectFileIndex.getInstance(project)
+        val running = LspClientManager.getInstance(project).getClients(LeanLspIntegrationProvider::class.java)
+            .filter { it.state == LspServerState.Running }.mapTo(mutableSetOf()) { it.descriptor.roots.single().toNioPath() }
+        val enabled = project.service<LeanToolchainService>().configuration.enabled
+        val libraries = roots.libraries.filter {
+            LocalFileSystem.getInstance().findFileByNioFile(it.workspace)?.let(index::isInContent) == true
+        }
+        libraryOwners = buildMap {
+            for (file in files) {
+                if (!enabled || !file.isValid || file.extension != "lean" ||
+                    file.fileSystem.protocol != StandardFileSystems.FILE_PROTOCOL ||
+                    index.isInContent(file) || !index.isInLibrarySource(file)) continue
+                libraryOwner(file, libraries, libraryOwners[file], running)?.let { put(file, it) }
+            }
+        }
+        // Keep a nested workspace discoverable if the user closes its last project tab after navigating.
+        val parents = libraryOwners.values.distinct().map { LeanWorkspace.discoverDirectory(it, it) }
         val configuredWorkspaces = ProjectRootManager.getInstance(project).contentRoots.filter { root ->
             root.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL &&
             PROJECT_FILES.any { root.findChild(it) != null }
         }.map { root -> LeanWorkspace.discoverDirectory(root.toNioPath(), root.toNioPath()) }
-        project.service<LeanProjectRoots>().ensureWorkspaces(
-            (configuredWorkspaces + libraryWorkspaces).distinctBy { it.root() }
-        )
+        roots.ensureWorkspaces((configuredWorkspaces + workspacesFor(files) + parents).distinctBy { it.root() })
     }
 
     private fun descriptor(workspace: LeanWorkspace): LeanLspClientDescriptor {
