@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import org.eclipse.lsp4j.DidChangeTextDocumentParams
 import org.eclipse.lsp4j.DidCloseTextDocumentParams
 import org.eclipse.lsp4j.DidOpenTextDocumentParams
+import org.eclipse.lsp4j.SemanticTokensParams
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent
 import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.TextDocumentItem
@@ -68,7 +69,8 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
     private val hub = project.service<LeanServerHub>()
     private val updates = Channel<Unit>(Channel.CONFLATED)
     private val supported = mutableMapOf<String, Boolean>()
-    private val documents = mutableMapOf<VirtualFile, LibraryDocumentSync>()
+    private class Entry(val sync: LibraryDocumentSync, val highlights: LibrarySemanticHighlights)
+    private val documents = mutableMapOf<VirtualFile, Entry>()
 
     init {
         manager.addListener(object : LspClientManagerListener {
@@ -81,7 +83,7 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
                 for (ignored in updates) reconcile()
             } finally {
                 withContext(NonCancellable + Dispatchers.EDT) {
-                    documents.values.forEach { Disposer.dispose(it) }
+                    documents.values.forEach { Disposer.dispose(it.sync) }
                     documents.clear()
                 }
             }
@@ -90,6 +92,12 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
 
     fun update() {
         updates.trySend(Unit)
+    }
+
+    fun refresh(serverId: String) {
+        scope.launch(Dispatchers.EDT) {
+            documents.values.forEach { if (it.sync.serverId == serverId) it.highlights.refresh() }
+        }
     }
 
     private fun reconcile() {
@@ -107,7 +115,9 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
             val descriptor = client.descriptor as LeanLspClientDescriptor
             val id = descriptor.connectionId ?: continue
             val toolchain = descriptor.serverToolchain ?: continue
-            if (client.initializeResult?.capabilities?.semanticTokensProvider == null) continue
+            val provider = client.initializeResult?.capabilities?.semanticTokensProvider ?: continue
+            if (provider.full?.left != true && provider.full?.isRight != true) continue
+            val legend = provider.legend ?: continue
             if (supported.putIfAbsent(id, false) == null) {
                 scope.launch(Dispatchers.EDT) {
                     val available = runInterruptible(Dispatchers.IO) { supportsNoBuild(toolchain, owner) }
@@ -118,10 +128,10 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
             val document = FileDocumentManager.getInstance().getCachedDocument(file) ?: continue
             val uri = descriptor.getFileUri(file)
             active.add(file)
-            val current = documents[file]
+            val current = documents[file]?.sync
             if (current?.serverId == id && current.uri == uri && current.document === document) continue
             current?.let(Disposer::dispose)
-            documents[file] = LibraryDocumentSync(id, uri, document, client::getDocumentVersion) { method, params ->
+            val sync = LibraryDocumentSync(id, uri, document, client::getDocumentVersion) { method, params ->
                 try {
                     hub.enqueue(id) { server ->
                         (server as Endpoint).notify(method, params)
@@ -132,8 +142,18 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
                     update()
                 }
             }
+            val params = SemanticTokensParams(TextDocumentIdentifier(uri))
+            val highlights = LibrarySemanticHighlights(project, scope, document, legend, isCurrent = {
+                file.isValid && editors.isFileOpenWithRemotes(file) && hub.currentClient(id) === client &&
+                    project.service<LeanLspProjectService>().libraryOwners[file] == owner &&
+                    descriptor.getFileUri(file) == uri && !index.isInContent(file)
+            }) {
+                hub.enqueue(id, { it.textDocumentService.semanticTokensFull(params) }, { it?.data.orEmpty() })
+            }
+            Disposer.register(sync, highlights)
+            documents[file] = Entry(sync, highlights)
         }
-        for (file in documents.keys - active) Disposer.dispose(documents.remove(file)!!)
+        for (file in documents.keys - active) Disposer.dispose(documents.remove(file)!!.sync)
     }
 
     override fun dispose() {
