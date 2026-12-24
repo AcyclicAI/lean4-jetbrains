@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Semantic highlighting for Lake packages, local dependencies, and Lean toolchain sources under
+  **External Libraries**. Opening a library file leaves missing and outdated imports unbuilt.
+
 ## [0.1.2]
 
 ### Changed

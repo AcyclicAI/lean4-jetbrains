@@ -19,6 +19,15 @@ class LeanLibraryRoutingTest : BasePlatformTestCase() {
         }
     }
 
+    fun testNestedCacheRequiresItsOwnRegisteredSourceRoot() {
+        val root = myFixture.addFileToProject("Local/Source.lean", "").virtualFile.parent
+        val file = myFixture.addFileToProject("Local/.lake/packages/Other/Module.lean", "").virtualFile
+        val outer = LeanSourceLibrary(a, listOf(root))
+        val inner = LeanSourceLibrary(b, listOf(file.parent))
+        assertNull(libraryOwner(file, listOf(outer), null, setOf(a)))
+        assertEquals(b, libraryOwner(file, listOf(outer, inner), null, setOf(a)))
+    }
+
     fun testSharedFileKeepsItsRunningOwnerUntilCloseOrRemoval() {
         val file = myFixture.addFileToProject("Init/Prelude.lean", "").virtualFile
         val libraries = listOf(b, a).map { LeanSourceLibrary(it, listOf(file.parent)) }

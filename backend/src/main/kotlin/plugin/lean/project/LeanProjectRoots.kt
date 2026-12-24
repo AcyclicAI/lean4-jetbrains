@@ -202,6 +202,19 @@ internal class LeanSourceLibrary(val workspace: Path, roots: List<VirtualFile>) 
     }), ItemPresentation {
     private val sources = java.util.List.copyOf(roots)
     override fun getSourceRoots(): Collection<VirtualFile> = sources
+
+    // SyntheticLibrary.contains ignores the exclusion condition. Another library can explicitly
+    // register a source root inside this library's .lake directory.
+    fun containsSource(file: VirtualFile): Boolean {
+        var dir = file.parent
+        while (dir != null) {
+            if (dir in sources) return true
+            if (dir.name == LAKE_CACHE_DIRECTORY) return false
+            dir = dir.parent
+        }
+        return false
+    }
+
     override fun getPresentableText() = "Lean sources (${workspace.fileName})"
     override fun getLocationString() = workspace.toString()
     override fun getIcon(unused: Boolean) = LeanIcons.LEAN

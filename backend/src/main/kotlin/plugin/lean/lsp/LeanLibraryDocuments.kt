@@ -35,7 +35,6 @@ import org.eclipse.lsp4j.TextDocumentItem
 import org.eclipse.lsp4j.VersionedTextDocumentIdentifier
 import org.eclipse.lsp4j.jsonrpc.Endpoint
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
-import plugin.lean.toolchain.ResolvedLeanToolchain
 import plugin.lean.toolchain.execute
 import java.io.IOException
 import java.nio.file.Files
@@ -44,16 +43,16 @@ import java.util.concurrent.CompletableFuture
 
 /** Older Lean versions can silently ignore unknown didOpen fields and build imports by default.
  * Check the selected installation's actual protocol type once per process, off the EDT. */
-private fun supportsNoBuild(toolchain: ResolvedLeanToolchain, root: Path): Boolean = try {
+internal fun probeNoBuild(execute: (Path) -> String): Boolean = try {
     val probe = Files.createTempFile("lean-library-mode-", ".lean")
     try {
         Files.writeString(probe, """
             import Lean.Data.Lsp.Extra
             example (p : Lean.Lsp.LeanDidOpenTextDocumentParams) : Lean.Lsp.LeanDidOpenTextDocumentParams :=
               { p with dependencyBuildMode? := some .never }
+            def main : IO Unit := IO.println (Lean.toJson Lean.Lsp.DependencyBuildMode.never).compress
         """.trimIndent())
-        toolchain.command(root, listOf("lean", probe.toString())).execute(15_000)
-        true
+        execute(probe).trim() == "\"never\""
     } finally {
         Files.deleteIfExists(probe)
     }
@@ -94,10 +93,33 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
         updates.trySend(Unit)
     }
 
+    /** A close and immediate reopen can otherwise collapse into a single pending reconciliation. */
+    fun closed(file: VirtualFile) {
+        documents.remove(file)?.let { Disposer.dispose(it.sync) }
+    }
+
     fun refresh(serverId: String) {
         scope.launch(Dispatchers.EDT) {
             documents.values.forEach { if (it.sync.serverId == serverId) it.highlights.refresh() }
         }
+    }
+
+    private fun canOpen(id: String, owner: Path, descriptor: LeanLspClientDescriptor): Boolean {
+        val toolchain = descriptor.serverToolchain ?: return false
+        val provider = hub.currentClient(id)?.initializeResult?.capabilities?.semanticTokensProvider ?: return false
+        if (provider.full?.left != true && provider.full?.isRight != true) return false
+        // A pending probe and an unsupported toolchain both keep the document closed.
+        supported[id]?.let { return it }
+        supported[id] = false
+        scope.launch(Dispatchers.EDT) {
+            val available = runInterruptible(Dispatchers.IO) {
+                probeNoBuild { probe ->
+                    toolchain.command(owner, listOf("lean", "--run", probe.toString())).execute(15_000)
+                }
+            }
+            if (supported.replace(id, available) != null) update()
+        }
+        return false
     }
 
     private fun reconcile() {
@@ -114,17 +136,8 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
             val client = clients[owner] ?: continue
             val descriptor = client.descriptor as LeanLspClientDescriptor
             val id = descriptor.connectionId ?: continue
-            val toolchain = descriptor.serverToolchain ?: continue
-            val provider = client.initializeResult?.capabilities?.semanticTokensProvider ?: continue
-            if (provider.full?.left != true && provider.full?.isRight != true) continue
-            val legend = provider.legend ?: continue
-            if (supported.putIfAbsent(id, false) == null) {
-                scope.launch(Dispatchers.EDT) {
-                    val available = runInterruptible(Dispatchers.IO) { supportsNoBuild(toolchain, owner) }
-                    if (supported.replace(id, available) != null) update()
-                }
-            }
-            if (supported[id] != true || hub.currentClient(id) !== client) continue
+            if (!canOpen(id, owner, descriptor)) continue
+            val legend = client.initializeResult?.capabilities?.semanticTokensProvider?.legend ?: continue
             val document = FileDocumentManager.getInstance().getCachedDocument(file) ?: continue
             val uri = descriptor.getFileUri(file)
             active.add(file)
@@ -132,6 +145,7 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
             if (current?.serverId == id && current.uri == uri && current.document === document) continue
             current?.let(Disposer::dispose)
             val sync = LibraryDocumentSync(id, uri, document, client::getDocumentVersion) { method, params ->
+                if (project.isDisposed) return@LibraryDocumentSync
                 try {
                     hub.enqueue(id) { server ->
                         (server as Endpoint).notify(method, params)
@@ -153,7 +167,7 @@ internal class LeanLibraryDocuments(private val project: Project, private val sc
             Disposer.register(sync, highlights)
             documents[file] = Entry(sync, highlights)
         }
-        for (file in documents.keys - active) Disposer.dispose(documents.remove(file)!!.sync)
+        for (file in documents.keys - active) closed(file)
     }
 
     override fun dispose() {

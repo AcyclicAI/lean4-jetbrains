@@ -65,6 +65,14 @@ Semantic highlighting uses the token classifications supplied by Lean's language
 parameters, constructors, functions, fields, documentation markup, and other semantic tokens can be customized
 under **Settings → Editor → Color Scheme → Lean4**.
 
+**Library sources** use the same semantic colors, including Lake packages, local dependencies, and Lean's own
+sources. You can open a library file first. If several workspaces share it, the plugin prefers a running server
+from a workspace that discovered the file and keeps that choice while it remains valid.
+
+Browsing a library file does not build missing or outdated imports. If imports need a rebuild, build them
+in the project and reopen the file. Basic syntax colors remain available when the selected Lean toolchain
+cannot open a library without building imports.
+
 **Richer semantic highlighting** distinguishes type families, structures, typeclasses, constructors,
 fields, local binders, and proof hypotheses using Lean's elaboration information. It is enabled by default
 and checks compatibility by building and loading a bundled library with your selected Lean toolchain.
@@ -181,6 +189,13 @@ To run the tests and check the plugin package:
 
 ```sh
 ./gradlew test verifyPluginStructure
+```
+
+To exercise library highlighting with a real server, select an installed elan toolchain that supports richer
+highlighting. This optional test creates a temporary Lake workspace with local dependencies.
+
+```sh
+LEAN_LIBRARY_TEST_TOOLCHAIN=leanprover/lean4:v4.37.0 ./gradlew :test --tests plugin.lean.LeanLibraryHighlightingTest --rerun
 ```
 
 Run `./gradlew verifyPlugin` to check binary compatibility across the configured IDE versions.

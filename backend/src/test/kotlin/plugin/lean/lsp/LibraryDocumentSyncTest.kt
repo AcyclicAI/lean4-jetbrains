@@ -5,8 +5,23 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
 
 class LibraryDocumentSyncTest : BasePlatformTestCase() {
+    fun testProbeRequiresExplicitSupportAndCleansUpOnFailure() {
+        assertTrue(probeNoBuild { "\"never\"\n" })
+        assertFalse(probeNoBuild { "" })
+        assertFalse(probeNoBuild { "\"always\"" })
+        lateinit var script: Path
+        assertFalse(probeNoBuild {
+            script = it
+            throw IOException("unknown Lean protocol field")
+        })
+        assertFalse(Files.exists(script))
+    }
+
     fun testNoBuildOpenOrderedChangesAndReopenWithUnsavedText() {
         val document = EditorFactory.getInstance().createDocument("def x := 0")
         val uri = "file:///dep/Test.lean"

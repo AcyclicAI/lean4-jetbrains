@@ -49,7 +49,7 @@ internal fun libraryOwner(
     previous: Path?,
     running: Set<Path>
 ): Path? = libraries.asSequence()
-    .filter { it.contains(file) }
+    .filter { it.containsSource(file) }
     .map { it.workspace }
     .minWithOrNull(compareBy<Path>({ it != previous }, { it !in running }, { it }))
 
@@ -71,7 +71,11 @@ internal class LeanLspProjectService(private val project: Project, private val s
             }
 
             override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
-                if (file.extension == "lean") ensureOpenWorkspaces()
+                if (file.extension != "lean") return
+                if (!source.isFileOpenWithRemotes(file)) {
+                    project.getServiceIfCreated(LeanLibraryDocuments::class.java)?.closed(file)
+                }
+                ensureOpenWorkspaces()
             }
         })
         connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
@@ -137,8 +141,12 @@ internal class LeanLspProjectService(private val project: Project, private val s
         val running = LspClientManager.getInstance(project).getClients(LeanLspIntegrationProvider::class.java)
             .filter { it.state == LspServerState.Running }.mapTo(mutableSetOf()) { it.descriptor.roots.single().toNioPath() }
         val enabled = project.service<LeanToolchainService>().configuration.enabled
-        val libraries = roots.libraries.filter {
-            LocalFileSystem.getInstance().findFileByNioFile(it.workspace)?.let(index::isInContent) == true
+        val contentRoots = ProjectRootManager.getInstance(project).contentRoots
+            .filter { it.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL }
+        val libraries = roots.libraries.filter { library ->
+            // A content root may itself be a subdirectory of a Lake workspace.
+            val root = LocalFileSystem.getInstance().findFileByNioFile(library.workspace)
+            root != null && (index.isInContent(root) || contentRoots.any { it.toNioPath().startsWith(library.workspace) })
         }
         libraryOwners = buildMap {
             for (file in files) {
@@ -150,8 +158,7 @@ internal class LeanLspProjectService(private val project: Project, private val s
         }
         // Keep a nested workspace discoverable if the user closes its last project tab after navigating.
         val parents = libraryOwners.values.distinct().map { LeanWorkspace.discoverDirectory(it, it) }
-        val configuredWorkspaces = ProjectRootManager.getInstance(project).contentRoots.filter { root ->
-            root.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL &&
+        val configuredWorkspaces = contentRoots.filter { root ->
             PROJECT_FILES.any { root.findChild(it) != null }
         }.map { root -> LeanWorkspace.discoverDirectory(root.toNioPath(), root.toNioPath()) }
         roots.ensureWorkspaces((configuredWorkspaces + workspacesFor(files) + parents).distinctBy { it.root() })
@@ -178,7 +185,8 @@ internal class LeanLspProjectService(private val project: Project, private val s
         scope.launch {
             readAction { refreshLibraryWorkspaces() }
             project.messageBus.syncPublisher(LeanWorkspaceListener.TOPIC).workspacesChanged()
-            project.service<LeanLibraryDocuments>().update()
+            if (libraryOwners.isNotEmpty()) project.service<LeanLibraryDocuments>().update()
+            else project.getServiceIfCreated(LeanLibraryDocuments::class.java)?.update()
         }
     }
 

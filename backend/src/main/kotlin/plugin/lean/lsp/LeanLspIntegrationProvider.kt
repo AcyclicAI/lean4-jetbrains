@@ -139,6 +139,9 @@ internal class LeanLspClientDescriptor(
             }
         )
         return object : OSProcessHandler(observed, started.command, Charsets.UTF_8) {
+            // IntelliJ needs the OS process, not the observing stream wrapper, to stop worker processes.
+            override fun killProcessTree(process: Process) = super.killProcessTree(started.process)
+
             override fun readerOptions(): BaseOutputReader.Options = object : BaseOutputReader.Options() {
                 override fun policy(): BaseDataReader.SleepingPolicy = forMostlySilentProcess().policy()
                 override fun splitToLines(): Boolean = false
