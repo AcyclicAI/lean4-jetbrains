@@ -35,6 +35,7 @@ import plugin.lean.language.LeanLanguage
 import plugin.lean.rpc.MessageDirection
 import plugin.lean.toolchain.LeanToolchainService
 import plugin.lean.toolchain.LeanToolchainHost
+import plugin.lean.toolchain.ResolvedLeanToolchain
 import plugin.lean.tooling.LeanWorkspace
 import plugin.lean.tooling.lsp.ObservedLspProcess
 import java.io.IOException
@@ -61,6 +62,10 @@ internal class LeanLspClientDescriptor(
 ) : LspClientDescriptor(project, "Lean 4", root) {
     @Volatile
     var connectionId: String? = null
+        private set
+
+    @Volatile
+    var serverToolchain: ResolvedLeanToolchain? = null
         private set
 
     private var highlighting: HighlightingSession? = null
@@ -112,6 +117,7 @@ internal class LeanLspClientDescriptor(
         val started = try {
             val configuration = project.service<LeanToolchainService>().configuration
             val toolchain = LeanToolchainHost.resolve(workspace.root(), configuration)
+            serverToolchain = toolchain
             val command = toolchain.command(workspace.root(), workspace.serverArguments(configuration.serverArguments))
             session.start(toolchain.toolchain, command, configuration.enhancedSemanticHighlighting)
         } catch (error: IOException) {

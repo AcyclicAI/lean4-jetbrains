@@ -178,6 +178,7 @@ internal class LeanLspProjectService(private val project: Project, private val s
         scope.launch {
             readAction { refreshLibraryWorkspaces() }
             project.messageBus.syncPublisher(LeanWorkspaceListener.TOPIC).workspacesChanged()
+            project.service<LeanLibraryDocuments>().update()
         }
     }
 
