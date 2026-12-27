@@ -13,6 +13,8 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.lsp.api.LspClientDescriptor
+import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.testFramework.ExtensionTestUtil
 import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.PlatformTestUtil
@@ -112,6 +114,61 @@ class LeanProjectRootsTest : BasePlatformTestCase() {
         assertFalse(index.isInContent(source))
         assertFalse(index.isExcluded(source))
         assertTrue(index.isExcluded(artifact))
+    }
+
+    fun testDiscoveredPackageUsesParentDescriptorAndNestedProjectKeepsItsOwn() {
+        val elan = createTestElan(directory)
+        file("lakefile.toml", "name = \"parent\"")
+        val pkg = ".lake/packages/mathlib"
+        file("$pkg/lakefile.lean", "import Lake")
+        val dependency = file("$pkg/Mathlib/Example.lean")
+        val artifact = file("$pkg/.lake/build/lib/Generated.lean")
+        val unregistered = file(".lake/packages/unknown/Example.lean")
+        val other = file("$pkg/Mathlib/notes.txt")
+        val nested = file("nested/lakefile.toml", "name = \"nested\"").parent
+        val source = file("nested/Main.lean")
+        file("sources.json", """["$pkg","$pkg/.lake/build/lib"]""")
+        project.service<LeanSettings>().update(LeanConfiguration(elanExecutable = elan.toString()))
+        val service = project.service<LeanToolchainService>()
+        service.restart()
+        try {
+            PlatformTestUtil.waitWithEventsDispatching("Lean source discovery", {
+                index.isInLibrarySource(dependency)
+            }, 10)
+            val provider = LspIntegrationProvider.EP_NAME.extensionList.single {
+                it.javaClass.name == "plugin.lean.lsp.LeanLspIntegrationProvider"
+            }
+            fun descriptor(file: VirtualFile): LspClientDescriptor? {
+                var result: LspClientDescriptor? = null
+                provider.fileOpened(project, file, object : LspIntegrationProvider.LspClientStarter {
+                    override fun ensureClientStarted(descriptor: LspClientDescriptor) {
+                        result = descriptor
+                    }
+                })
+                return result
+            }
+            val owner = checkNotNull(descriptor(dependency))
+            assertEquals(root, owner.roots.single())
+            assertTrue(owner.isSupportedFile(dependency))
+            assertFalse(index.isInContent(dependency))
+            assertTrue(index.isExcluded(artifact))
+            for (rejected in listOf(artifact, unregistered, other)) {
+                assertNull(descriptor(rejected))
+                assertFalse(owner.isSupportedFile(rejected))
+            }
+            val child = checkNotNull(descriptor(source))
+            assertEquals(nested, child.roots.single())
+            assertFalse(child.isSupportedFile(dependency))
+            assertFalse(owner.isSupportedFile(source))
+
+            Files.writeString(directory.resolve("sources.json"), "[]")
+            service.restart()
+            awaitExcluded(dependency, true)
+            assertFalse(owner.isSupportedFile(dependency))
+        } finally {
+            project.service<LeanSettings>().update(LeanConfiguration(enabled = false))
+            service.restart()
+        }
     }
 
     private fun file(relativePath: String, text: String = "def value := 1"): VirtualFile = runWriteAction {

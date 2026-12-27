@@ -158,7 +158,14 @@ internal class LeanProjectRoots(private val project: Project, scope: CoroutineSc
                     workspace.root(), arguments, configuration
                 )
                 val paths = LeanSourceRoots.parse(command.execute(30_000), workspace.root()).paths()
-                paths.mapNotNull(LocalFileSystem.getInstance()::refreshAndFindFileByNioFile)
+                // A separately registered root overrides its parent's exclusion in ProjectFileIndex.
+                // Never promote the cache itself or generated output from a custom LEAN_SRC_PATH.
+                paths.filterNot { path ->
+                    path.fileName?.toString() == LAKE_CACHE_DIRECTORY ||
+                        generateSequence(path) { it.parent }.any {
+                            it.fileName?.toString() == "build" && it.parent?.fileName?.toString() == LAKE_CACHE_DIRECTORY
+                        }
+                }.mapNotNull(LocalFileSystem.getInstance()::refreshAndFindFileByNioFile)
             } finally {
                 Files.deleteIfExists(script)
             }
