@@ -7,7 +7,6 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientManager
@@ -286,11 +285,6 @@ internal class LeanServerHub(private val project: Project) : Disposable {
         val connection = synchronized(lock) { connection(id) }
         val isOpen = readAction {
             val file = connection.descriptor.findFileByUri(uri)
-            if (file != null && !ProjectFileIndex.getInstance(project).isInContent(file)) {
-                throw ResponseErrorException(ResponseError(
-                    -32602, "Add this file's folder to the project content roots to use the Lean language server", null
-                ))
-            }
             file != null && FileEditorManager.getInstance(project).isFileOpenWithRemotes(file) &&
             connection.descriptor.isSupportedFile(file)
         }

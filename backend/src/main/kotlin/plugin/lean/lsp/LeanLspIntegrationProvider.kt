@@ -6,7 +6,6 @@ import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientDescriptor
@@ -65,11 +64,9 @@ internal class LeanLspClientDescriptor(
 
     private var highlighting: HighlightingSession? = null
 
-    override fun isSupportedFile(file: VirtualFile): Boolean {
-        if (file.extension != "lean" || file.fileSystem.protocol != StandardFileSystems.FILE_PROTOCOL) return false
-        val owner = project.service<LeanLspProjectService>().workspaceFor(file)
-        return owner.root() == workspace.root()
-    }
+    override fun isSupportedFile(file: VirtualFile) =
+        project.service<LeanLspProjectService>().workspaceFor(file)?.root() == workspace.root()
+
     override fun getLanguageId(file: VirtualFile) = "lean4"
 
     override fun createInitializationOptions(): Any = mapOf("hasWidgets" to true)
@@ -133,6 +130,9 @@ internal class LeanLspClientDescriptor(
             }
         )
         return object : OSProcessHandler(observed, started.command, Charsets.UTF_8) {
+            // IntelliJ needs the underlying OS process to stop the Lake worker tree on restart.
+            override fun killProcessTree(process: Process) = super.killProcessTree(started.process)
+
             override fun readerOptions(): BaseOutputReader.Options = object : BaseOutputReader.Options() {
                 override fun policy(): BaseDataReader.SleepingPolicy = forMostlySilentProcess().policy()
                 override fun splitToLines(): Boolean = false
