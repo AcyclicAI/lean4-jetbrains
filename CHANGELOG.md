@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Discovered Lean dependency sources, including Mathlib files under `.lake/packages/`, now receive standard
+  and richer semantic highlighting through the owning workspace's server.
+
 ## [0.1.2]
 
 ### Changed
