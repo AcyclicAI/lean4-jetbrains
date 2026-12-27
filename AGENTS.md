@@ -25,6 +25,34 @@ The module descriptors live under each Kotlin module’s `src/main/resources` di
 - Follow the surrounding IntelliJ threading and lifecycle patterns. Use the owning project or client coroutine scope, keep blocking process work off the UI thread, and use read actions and undoable write commands where required. Check document versions or modification stamps before applying asynchronous results to the editor.
 - Keep toolchain-dependent features tolerant of older servers. [LeanEnhancedHighlighting](backend/src/main/kotlin/plugin/lean/highlighting/LeanEnhancedHighlighting.kt) falls back to standard highlighting when augmentation fails to build, load, or run. Keep the startup and runtime recovery paths working.
 
+## Lake dependency sources and native LSP
+
+[LeanProjectRoots](backend/src/main/kotlin/plugin/lean/project/LeanProjectRoots.kt) excludes the Lake workspace's `.lake/` cache from project content and registers discovered dependency source roots as synthetic libraries. [LeanProjectRootsTest](src/test/kotlin/plugin/lean/LeanProjectRootsTest.kt) verifies that a registered source under `.lake/packages/` has `isInLibrarySource == true`, `isInContent == false`, and `isExcluded == false`. Build artifacts stay excluded.
+
+In IDEA 2026.3.2, `ProjectFileIndex.isInContent()` honors exclusions and accepts three `WorkspaceFileKind` values, `CONTENT`, `TEST_CONTENT`, and `CONTENT_NON_INDEXABLE`. The other kinds (`EXTERNAL`, `EXTERNAL_SOURCE`, `EXTERNAL_NON_INDEXABLE`, and `CUSTOM`) do not qualify on their own. Regular library sources also use `EXTERNAL_SOURCE`. `CONTENT_NON_INDEXABLE` still changes content membership even though it skips indexing.
+
+### Which LSP paths require `isInContent()`?
+
+The IDEA rows reflect the bytecode in each build's `lib/intellij.platform.lsp.impl.jar`. The Lean plugin applies the same two checks on both builds.
+
+| Layer | Code path | 2026.1.4 (261.26222.65, build SDK) | 2026.3.2 (263.9005.84) |
+| --- | --- | --- | --- |
+| IDEA | `LspClientImpl.isSupportedFile` | Yes, before consulting the descriptor | No, delegates to the descriptor |
+| IDEA | `LspOpenedFilesService` | Yes, before calling `fileOpened` | No, checks project and file trust |
+| IDEA | `LspClientManagerImpl.startIfNeeded` | Yes, when scanning open files | Yes, when scanning open files |
+| Lean plugin | [`LeanLspProjectService.workspacesFor`](backend/src/main/kotlin/plugin/lean/lsp/LeanLspProjectService.kt) | Yes, skips non-content files | Yes, skips non-content files |
+| Lean plugin | [`LeanServerHub.awaitDocument`](backend/src/main/kotlin/plugin/lean/lsp/LeanServerHub.kt) | Yes, rejects non-content files | Yes, rejects non-content files |
+
+### TODO
+
+**Native semantic highlighting for Lake dependencies remains unverified on IDEA 2026.3.2.** Keep the existing synthetic library roots during these checks.
+
+- [ ] Open a dependency as the first Lean file in a fresh session.
+- [ ] In a separate session, open a project source file, wait for the server to start, then open the dependency.
+- [ ] In both cases, check which workspace `LeanLspProjectService.workspaceFor` selects and whether its `LeanLspClientDescriptor.isSupportedFile` accepts the dependency. A dependency's own lakefile can change the nearest workspace.
+- [ ] For each case, confirm that the intended server receives `textDocument/didOpen` for the dependency URI and returns semantic tokens. Verify that the editor displays the corresponding colors.
+- [ ] Repeat on other supported IDE builds and record the results by version.
+
 ## Build and verify
 
 Use JDK 21 and the checked-in Gradle wrapper (`gradlew.bat` on Windows). [gradle.properties](gradle.properties) selects the IntelliJ SDK, and [build.gradle.kts](build.gradle.kts) defines the supported build range and verifier targets. Gradle provisions the SDK and the Node.js used for InfoView. The plugin build and JVM tests can run without Lean or elan installed.
