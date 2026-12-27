@@ -79,7 +79,10 @@ internal class LeanLspProjectService(private val project: Project, private val s
 
             override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
                 if (file.extension != "lean") return
-                if (!source.isFileOpenWithRemotes(file)) owners.remove(file)
+                if (!source.isFileOpenWithRemotes(file)) {
+                    owners.remove(file)
+                    project.getServiceIfCreated(LegacyLibraryDocuments::class.java)?.closed(file)
+                }
                 ensureOpenWorkspaces()
             }
         })
@@ -208,6 +211,7 @@ internal class LeanLspProjectService(private val project: Project, private val s
                 if (rediscover) manager.stopClients(LeanLspIntegrationProvider::class.java)
             }
             project.messageBus.syncPublisher(LeanWorkspaceListener.TOPIC).workspacesChanged()
+            if (!nativeLibrarySupport) project.service<LegacyLibraryDocuments>().update()
         }
     }
 

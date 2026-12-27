@@ -169,6 +169,10 @@ internal class LeanLspClientDescriptor(
             // The transport observer publishes normalized snapshots before LSP4j discards Lean's extension fields.
             override fun publishDiagnostics(params: PublishDiagnosticsParams) = Unit
 
+            override fun refreshSemanticTokens() = handler.refreshSemanticTokens().also {
+                project.getServiceIfCreated(LegacyLibraryDocuments::class.java)?.refresh(id)
+            }
+
             override fun refreshInlayHints() = handler.refreshInlayHints().also {
                 project.service<LeanInlayService>().refresh(id)
             }
