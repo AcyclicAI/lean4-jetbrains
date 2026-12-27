@@ -41,8 +41,6 @@ bin/
 .DS_Store
 
 ### AGENT ###
-AGENTS.md
-CLAUDE.md
 STYLE.md
 tmp/
 
