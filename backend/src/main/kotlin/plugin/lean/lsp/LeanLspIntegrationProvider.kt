@@ -4,6 +4,7 @@ import com.intellij.execution.ExecutionException
 import com.intellij.execution.process.OSProcessHandler
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
+import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
@@ -37,6 +38,10 @@ import plugin.lean.toolchain.LeanToolchainHost
 import plugin.lean.tooling.LeanWorkspace
 import plugin.lean.tooling.lsp.ObservedLspProcess
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+// 261 and 262 check project content before consulting the descriptor, including on server startup.
+internal val nativeLibrarySupport: Boolean get() = ApplicationInfo.getInstance().build.baselineVersion >= 263
 
 internal class LeanLspIntegrationProvider : LspIntegrationProvider {
     override fun createWidgetItem(lspClient: LspClient, currentFile: VirtualFile?) =
@@ -64,8 +69,19 @@ internal class LeanLspClientDescriptor(
 
     private var highlighting: HighlightingSession? = null
 
-    override fun isSupportedFile(file: VirtualFile) =
-        project.service<LeanLspProjectService>().workspaceFor(file)?.root() == workspace.root()
+    // IDEA remembers a negative answer for this client's lifetime, even across roots changes.
+    private val rejected = ConcurrentHashMap.newKeySet<String>()
+
+    fun owns(file: VirtualFile) = project.service<LeanLspProjectService>().workspaceFor(file) == workspace
+
+    override fun isSupportedFile(file: VirtualFile): Boolean {
+        if (file.extension != "lean") return false
+        val supported = owns(file)
+        if (nativeLibrarySupport && !supported) rejected.add(file.path)
+        return supported
+    }
+
+    fun needsRediscovery(file: VirtualFile) = file.path in rejected && owns(file)
 
     override fun getLanguageId(file: VirtualFile) = "lean4"
 

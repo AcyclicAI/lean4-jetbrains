@@ -286,7 +286,7 @@ internal class LeanServerHub(private val project: Project) : Disposable {
         val isOpen = readAction {
             val file = connection.descriptor.findFileByUri(uri)
             file != null && FileEditorManager.getInstance(project).isFileOpenWithRemotes(file) &&
-            connection.descriptor.isSupportedFile(file)
+            connection.descriptor.owns(file)
         }
         if (!isOpen) throw ResponseErrorException(ResponseError(-32801, "The Lean document is no longer open", null))
         val documents = connection.documents.first { documents ->
@@ -305,7 +305,7 @@ internal class LeanServerHub(private val project: Project) : Disposable {
     }
 
     private fun documentState(file: VirtualFile, state: DocumentState) = synchronized(lock) {
-        connections.values.filter { it.info.stopped == null && it.descriptor.isSupportedFile(file) }.forEach {
+        connections.values.filter { it.info.stopped == null && it.descriptor.owns(file) }.forEach {
             val uri = it.descriptor.getFileUri(file)
             // Opening an already open editor does not invalidate a document the server has received.
             val received = (it.documents.value as Documents.Active).states[uri] is DocumentState.Open
@@ -381,7 +381,7 @@ internal class LeanServerHub(private val project: Project) : Disposable {
 
     private fun connectionFor(file: VirtualFile): Connection? {
         if (!file.isValid) return null
-        val candidates = connections.values.filter { it.descriptor.isSupportedFile(file) }
+        val candidates = connections.values.filter { it.descriptor.owns(file) }
         return candidates.firstOrNull { it.info.stopped == null } ?: candidates.lastOrNull()
     }
 

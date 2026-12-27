@@ -30,6 +30,8 @@ import com.intellij.util.messages.Topic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.eclipse.lsp4j.DidCloseTextDocumentParams
 import org.eclipse.lsp4j.DidOpenTextDocumentParams
 import org.eclipse.lsp4j.TextDocumentIdentifier
@@ -43,6 +45,7 @@ import plugin.lean.tooling.LeanWorkspace
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.io.path.invariantSeparatorsPathString
 
 /** Prefer the enclosing Lake project for a package, and reuse a running client for shared sources. */
 internal fun libraryOwner(
@@ -53,7 +56,7 @@ internal fun libraryOwner(
 ): LeanWorkspace? = libraries.asSequence().filter { it.containsSource(file) }.map { it.owner }
     .minWithOrNull(compareBy<LeanWorkspace>(
         { it != previous },
-        { !file.path.startsWith(it.root().toString().replace('\\', '/') + "/.lake/") },
+        { !file.path.startsWith(it.root().invariantSeparatorsPathString + "/.lake/") },
         { it.root() !in running },
         { it.root() }
     ))
@@ -61,6 +64,7 @@ internal fun libraryOwner(
 /** Project files follow the nearest boundary. A library's own lakefile never starts a client. */
 @Service(Service.Level.PROJECT)
 internal class LeanLspProjectService(private val project: Project, private val scope: CoroutineScope) : Disposable {
+    private val refreshLock = Mutex()
     private val owners = ConcurrentHashMap<VirtualFile, LeanWorkspace>()
 
     init {
@@ -128,7 +132,8 @@ internal class LeanLspProjectService(private val project: Project, private val s
         val libraries = project.service<LeanProjectRoots>().libraries
         return owners.compute(file) { _, previous ->
             val running = LspClientManager.getInstance(project).getClients(LeanLspIntegrationProvider::class.java)
-                .filter { it.state == LspServerState.Running }.mapTo(mutableSetOf()) { it.descriptor.roots.single().toNioPath() }
+                .filter { it.state == LspServerState.Running }
+                .mapTo(mutableSetOf()) { it.descriptor.roots.single().toNioPath() }
             libraryOwner(file, libraries, previous, running)
         }
     }
@@ -159,6 +164,7 @@ internal class LeanLspProjectService(private val project: Project, private val s
 
     private fun refreshLibraryWorkspaces() {
         val files = FileEditorManager.getInstance(project).openFilesWithRemotes.filter { it.isLocalLeanSource() }
+        owners.keys.retainAll(files.toSet())
         val contentRoots = ProjectRootManager.getInstance(project).contentRoots
             .filter { it.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL }
         val configuredWorkspaces = contentRoots.filter { root ->
@@ -187,7 +193,20 @@ internal class LeanLspProjectService(private val project: Project, private val s
         // Register the calling editor session before broadcasting to all sessions that have opened Lean files.
         project.service<LeanLspEditorSession>()
         scope.launch {
-            readAction { refreshLibraryWorkspaces() }
+            refreshLock.withLock {
+                val manager = LspClientManager.getInstance(project)
+                val rediscover = readAction {
+                    refreshLibraryWorkspaces()
+                    val files = FileEditorManager.getInstance(project).openFilesWithRemotes
+                    nativeLibrarySupport && manager.getClients(LeanLspIntegrationProvider::class.java).any { client ->
+                        val descriptor = client.descriptor as LeanLspClientDescriptor
+                        files.any(descriptor::needsRediscovery)
+                    }
+                }
+                // The public manager can only invalidate clients by provider. Reopen unsaved documents
+                // via normal startup when a client rejected a file before discovery completed.
+                if (rediscover) manager.stopClients(LeanLspIntegrationProvider::class.java)
+            }
             project.messageBus.syncPublisher(LeanWorkspaceListener.TOPIC).workspacesChanged()
         }
     }
