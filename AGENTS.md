@@ -2,6 +2,12 @@
 
 This Gradle project builds the `plugin.lean` IDE plugin for editing Lean 4 and working with Lake projects. It combines JetBrains LSP support with Lean-specific proof tooling, a JCEF InfoView, Unicode input, and elan toolchain management. See [README.md](README.md) for the user-facing workflows and supported IDEs.
 
+## Working conventions
+
+- Verify and commit each self-contained improvement in Git as soon as it is complete, including documentation changes. Review the diff and include only your own changes for that improvement. Preserve unrelated staged and unstaged work.
+- When comparing versions or implementations, put every relevant difference in the comparison table. Identify which component owns each behavior and show explicitly where the behavior is the same. Limit claims to the versions checked.
+- Separate verified findings from open questions. Put outstanding verification under a dedicated `TODO` heading with an unchecked item for each test and the result to look for.
+
 ## Repository map
 
 | Path | Responsibility |
