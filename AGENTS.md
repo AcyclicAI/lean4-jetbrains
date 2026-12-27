@@ -25,7 +25,7 @@ The module descriptors live under each Kotlin module’s `src/main/resources` di
 ## Implementation boundaries
 
 - Keep filesystem access for project-host paths and Lean, elan, and Lake process execution in the backend. Use the [shared RPC interfaces](shared/src/main/kotlin/plugin/lean/rpc) from the frontend and register implementations with `BackendLeanApiProvider`. Follow existing use of `ProjectId` and virtual-file RPC IDs, and use `LeanRpcResult` for expected failures in APIs that follow that pattern.
-- [LeanLspProjectService](backend/src/main/kotlin/plugin/lean/lsp/LeanLspProjectService.kt) scopes each file to its nearest Lake or `lean-toolchain` boundary using `LeanWorkspace`. Lake workspaces launch `lake serve` and standalone workspaces launch `lean --server`. Preserve nested workspace routing and unsaved text when changing restart behavior.
+- [LeanLspProjectService](backend/src/main/kotlin/plugin/lean/lsp/LeanLspProjectService.kt) uses `LeanWorkspace` to find the nearest Lake or `lean-toolchain` boundary for project files. Discovered library sources use their owning workspace. Lake workspaces launch `lake serve` and standalone workspaces launch `lean --server`. Preserve nested workspace routing and unsaved text when changing restart behavior.
 - [LeanLspIntegrationProvider](backend/src/main/kotlin/plugin/lean/lsp/LeanLspIntegrationProvider.kt) integrates with the native JetBrains LSP client. `ObservedLspProcess` observes the existing stream so [LeanServerHub](backend/src/main/kotlin/plugin/lean/lsp/LeanServerHub.kt) can retain Lean-specific fields, track document synchronization, and route requests. Keep transport callbacks nonblocking and treat a server ID as one process lifetime.
 - The InfoView path runs from [infoview/src](infoview/src) through [LeanInfoviewPanel](frontend/src/main/kotlin/plugin/lean/infoview/LeanInfoviewPanel.kt) and `LeanInfoviewApi` to [LeanInfoviewService](backend/src/main/kotlin/plugin/lean/infoview/LeanInfoviewService.kt). Update both ends when the browser message format changes. Preserve page-scoped requests, per-view Lean RPC sessions, and cleanup on reload or disposal.
 - Follow the surrounding IntelliJ threading and lifecycle patterns. Use the owning project or client coroutine scope, keep blocking process work off the UI thread, and use read actions and undoable write commands where required. Check document versions or modification stamps before applying asynchronous results to the editor.
@@ -37,27 +37,36 @@ The module descriptors live under each Kotlin module’s `src/main/resources` di
 
 In IDEA 2026.3.2, `ProjectFileIndex.isInContent()` honors exclusions and accepts three `WorkspaceFileKind` values, `CONTENT`, `TEST_CONTENT`, and `CONTENT_NON_INDEXABLE`. The other kinds (`EXTERNAL`, `EXTERNAL_SOURCE`, `EXTERNAL_NON_INDEXABLE`, and `CUSTOM`) do not qualify on their own. Regular library sources also use `EXTERNAL_SOURCE`. `CONTENT_NON_INDEXABLE` still changes content membership even though it skips indexing.
 
-### Which LSP paths require `isInContent()`?
+### Which LSP paths require project content?
 
-The IDEA rows reflect the bytecode in each build's `lib/intellij.platform.lsp.impl.jar`. The Lean plugin applies the same two checks on both builds.
+The IDEA rows reflect the checked builds’ `lib/intellij.platform.lsp.impl.jar` and `lib/intellij.platform.projectModel.impl.jar` bytecode. The plugin uses the same workspace selection for descriptor startup, document readiness, and restarts. Only a local `.lean` file in project content or a source root reported by Lean qualifies. A path inside `.lake/packages/` can prompt source discovery. The file becomes eligible only after Lean reports its source root.
 
-| Layer | Code path | 2026.1.4 (261.26222.65, build SDK) | 2026.3.2 (263.9005.84) |
-| --- | --- | --- | --- |
-| IDEA | `LspClientImpl.isSupportedFile` | Yes, before consulting the descriptor | No, delegates to the descriptor |
-| IDEA | `LspOpenedFilesService` | Yes, before calling `fileOpened` | No, checks project and file trust |
-| IDEA | `LspClientManagerImpl.startIfNeeded` | Yes, when scanning open files | Yes, when scanning open files |
-| Lean plugin | [`LeanLspProjectService.workspacesFor`](backend/src/main/kotlin/plugin/lean/lsp/LeanLspProjectService.kt) | Yes, skips non-content files | Yes, skips non-content files |
-| Lean plugin | [`LeanServerHub.awaitDocument`](backend/src/main/kotlin/plugin/lean/lsp/LeanServerHub.kt) | Yes, rejects non-content files | Yes, rejects non-content files |
+| Owner | Behavior | IDEA 2026.1.4 (261.26222.65) | IDEA 2026.2.4 (262.11879.100) | IDEA 2026.3.2 (263.9005.84) |
+| --- | --- | --- | --- | --- |
+| IDEA | `LspClientImpl.isSupportedFile` | Requires content before descriptor | Requires content before descriptor | Delegates to descriptor |
+| IDEA | `LspOpenedFilesService` | Requires content before provider | Requires content before provider | Checks project and file trust |
+| IDEA | `LspClientManagerImpl.startIfNeeded` scan | Requires content | Requires content | Requires content |
+| IDEA | `CONTENT_NON_INDEXABLE` | Experimental file index API | Experimental file index API | Experimental file index API |
+| Lean plugin | `LeanLspProjectService.workspaceFor` for a dependency | Workspace reporting the root | Workspace reporting the root | Workspace reporting the root |
+| Lean plugin | `LeanServerHub.awaitDocument` | Open file owned by descriptor | Open file owned by descriptor | Open file owned by descriptor |
+| Lean plugin | Startup after discovery or restart | Per-session `ensureClientStarted` | Per-session `ensureClientStarted` | Per-session `ensureClientStarted` |
+| Lean plugin | Project document sync and colors | Native LSP | Native LSP | Native LSP |
+| Lean plugin | Library document sync and colors | `LegacyLibraryDocuments` | `LegacyLibraryDocuments` | Native LSP |
+| Lean plugin | Automatic library `didOpen` | Requests `dependencyBuildMode=never` | Requests `dependencyBuildMode=never` | Native Lean defaults |
+| Lean plugin | File opened while discovery is pending | Reconcile after discovery | Reconcile after discovery | Recreate Lean clients to clear rejection |
+| Editor fixture | Local package, both opening orders and delayed discovery | Lean 4.35 and 4.37 passed | Lean 4.37 passed | Lean 4.35 and 4.37 passed |
+| Editor fixture | Mathlib 4.37, both opening orders | Passed | Passed | Passed |
+
+Keep source roots as synthetic libraries. `CONTENT_NON_INDEXABLE` changes project membership and would require registration through the experimental workspace file index. IDEA still scans synthetic libraries for indexing. Highlighting adds no content roots or source-tree traversal.
+
+[LegacyLibraryDocuments](backend/src/main/kotlin/plugin/lean/lsp/LegacyLibraryDocuments.kt) runs only on builds below 263. It shares the native client's process and dispatcher, listens for semantic token refreshes, and uses [LeanSemanticTokensSupport](backend/src/main/kotlin/plugin/lean/lsp/LeanSemanticTokensSupport.kt) to map the server's legend. Never enable both synchronization paths for the same file. On 263, the native client caches rejections by path. The public stop API operates on the provider, so recovering a late discovery can restart all Lean clients in that project.
+
+[LeanLibraryHighlightingTest](src/test/kotlin/plugin/lean/LeanLibraryHighlightingTest.kt) records real LSP traffic and checks editor highlighters on a local package. See [README.md](README.md#building-the-plugin) for the opt-in command. The version checks ran classes compiled against 261 in each IDE's test runtime. A separate temporary fixture used Mathlib 4.37 and its pinned dependencies as local Lake packages. It checked the `path` variable and, after an edit and a restart with enhanced highlighting, the `findImports` function in `Mathlib/Tactic/Linter/DirectoryDependency.lean`. These checks inspect editor markup in headless IDEs.
 
 ### TODO
 
-**Native semantic highlighting for Lake dependencies remains unverified on IDEA 2026.3.2.** Keep the existing synthetic library roots during these checks.
-
-- [ ] Open a dependency as the first Lean file in a fresh session.
-- [ ] In a separate session, open a project source file, wait for the server to start, then open the dependency.
-- [ ] In both cases, check which workspace `LeanLspProjectService.workspaceFor` selects and whether its `LeanLspClientDescriptor.isSupportedFile` accepts the dependency. A dependency's own lakefile can change the nearest workspace.
-- [ ] For each case, confirm that the intended server receives `textDocument/didOpen` for the dependency URI and returns semantic tokens. Verify that the editor displays the corresponding colors.
-- [ ] Repeat on other supported IDE builds and record the results by version.
+- [ ] In a live split IDE, open a Mathlib file before any project source and then with an existing server. Check that the remote editor paints the same semantic colors in both cases.
+- [ ] With two remote views of the same dependency, close one view and verify that highlights persist until the final view closes.
 
 ## Build and verify
 

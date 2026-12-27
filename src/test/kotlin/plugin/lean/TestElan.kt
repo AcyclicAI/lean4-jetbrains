@@ -30,6 +30,7 @@ internal fun createTestElan(directory: Path, defaultName: String = "release"): P
         Files.writeString(directory.resolve("elan.cmd"), """
             @echo off
             if "%1 %2 %3"=="toolchain install --" goto install
+            if "%4 %5"=="lake env" if exist "%~dp0sources.json" (type "%~dp0sources.json" & exit /b)
             if not "%1"=="dump-state" (echo %* & exit /b)
             set "selection=automatic"
             for %%T in (release linked custom-channel) do if "%ELAN_TOOLCHAIN%"=="%%T" set "selection=%%T"
@@ -61,6 +62,8 @@ internal fun createTestElan(directory: Path, defaultName: String = "release"): P
                     *) selection=automatic ;;
                 esac
                 cat "${'$'}dir/${'$'}inventory-${'$'}selection.json"
+            elif [ "$4 $5" = 'lake env' ] && [ -f "${'$'}dir/sources.json" ]; then
+                cat "${'$'}dir/sources.json"
             else
                 echo "$*"
             fi

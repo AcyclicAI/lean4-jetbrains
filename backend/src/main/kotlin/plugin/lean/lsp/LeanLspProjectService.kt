@@ -25,24 +25,48 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.util.messages.Topic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.eclipse.lsp4j.DidCloseTextDocumentParams
 import org.eclipse.lsp4j.DidOpenTextDocumentParams
 import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.TextDocumentItem
 import org.eclipse.lsp4j.jsonrpc.Endpoint
 import plugin.lean.project.LeanProjectRoots
+import plugin.lean.project.LeanSourceLibrary
+import plugin.lean.project.isLakeDirectory
 import plugin.lean.toolchain.LeanToolchainService
 import plugin.lean.tooling.LeanWorkspace
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.io.path.invariantSeparatorsPathString
 
-/** Owns server scopes. Every open Lean file belongs to exactly one nearest project/toolchain boundary. */
+/** Prefer the enclosing Lake project for a package, and reuse a running client for shared sources. */
+internal fun libraryOwner(
+    file: VirtualFile,
+    libraries: List<LeanSourceLibrary>,
+    previous: LeanWorkspace?,
+    running: Set<Path>
+): LeanWorkspace? = libraries.asSequence().filter { it.containsSource(file) }.map { it.owner }
+    .minWithOrNull(compareBy<LeanWorkspace>(
+        { it != previous },
+        { !file.path.startsWith(it.root().invariantSeparatorsPathString + "/.lake/") },
+        { it.root() !in running },
+        { it.root() }
+    ))
+
+/** Project files follow the nearest boundary. A library's own lakefile never starts a client. */
 @Service(Service.Level.PROJECT)
 internal class LeanLspProjectService(private val project: Project, private val scope: CoroutineScope) : Disposable {
+    private val refreshLock = Mutex()
+    private val owners = ConcurrentHashMap<VirtualFile, LeanWorkspace>()
+
     init {
         val connection = project.messageBus.connect(this)
         connection.subscribe(ModuleRootListener.TOPIC, object : ModuleRootListener {
@@ -54,7 +78,12 @@ internal class LeanLspProjectService(private val project: Project, private val s
             }
 
             override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
-                if (file.extension == "lean") ensureOpenWorkspaces()
+                if (file.extension != "lean") return
+                if (!source.isFileOpenWithRemotes(file)) {
+                    owners.remove(file)
+                    project.getServiceIfCreated(LegacyLibraryDocuments::class.java)?.closed(file)
+                }
+                ensureOpenWorkspaces()
             }
         })
         connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
@@ -94,28 +123,63 @@ internal class LeanLspProjectService(private val project: Project, private val s
         })
     }
 
-    fun workspaceFor(file: VirtualFile): LeanWorkspace =
-        LeanWorkspace.discover(file.toNioPath(), Path.of(project.basePath ?: file.parent.path))
+    fun workspaceFor(file: VirtualFile): LeanWorkspace? {
+        if (!file.isLocalLeanSource()) return null
+        val index = ProjectFileIndex.getInstance(project)
+        if (index.isInContent(file)) {
+            // Nested cache exclusions can still be pending during project startup.
+            if (cacheOwner(file) != null) return null
+            return LeanWorkspace.discover(file.toNioPath(), Path.of(project.basePath ?: file.parent.path))
+        }
+        if (!index.isInLibrarySource(file)) return null
+        val libraries = project.service<LeanProjectRoots>().libraries
+        return owners.compute(file) { _, previous ->
+            val running = LspClientManager.getInstance(project).getClients(LeanLspIntegrationProvider::class.java)
+                .filter { it.state == LspServerState.Running }
+                .mapTo(mutableSetOf()) { it.descriptor.roots.single().toNioPath() }
+            libraryOwner(file, libraries, previous, running)
+        }
+    }
 
-    /** The platform's file-open callback accepts one descriptor: the requested file's nearest workspace. */
+    private fun VirtualFile.isLocalLeanSource() = isValid && !isDirectory && extension == "lean" &&
+        fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL
+
+    // This is a discovery hint only. A file under .lake must still belong to a reported source root.
+    private fun cacheOwner(file: VirtualFile): VirtualFile? {
+        val index = ProjectFileIndex.getInstance(project)
+        return generateSequence(file.parent) { it.parent }
+            .filter { it.name == ".lake" }.mapNotNull { it.parent }
+            .lastOrNull { it.isLakeDirectory() && index.isInContent(it) }
+    }
+
+    /** The platform's file-open callback accepts one descriptor for the requested file. */
     fun descriptorFor(file: VirtualFile): LeanLspClientDescriptor? {
         if (!project.service<LeanToolchainService>().configuration.enabled) return null
-        return workspacesFor(listOf(file)).singleOrNull()?.let(::descriptor)
+        return workspaceFor(file)?.let(::descriptor)
     }
 
     /** Called under a read action in the editor client's context, which native document startup also uses. */
     fun openWorkspaceDescriptors(): List<LeanLspClientDescriptor> {
         if (!project.service<LeanToolchainService>().configuration.enabled) return emptyList()
         val files = FileEditorManager.getInstance(project).openFiles.asList()
-        return workspacesFor(files).map(::descriptor)
+        return files.mapNotNull(::workspaceFor).distinctBy { it.root() }.map(::descriptor)
     }
 
     private fun refreshLibraryWorkspaces() {
-        val libraryWorkspaces = workspacesFor(FileEditorManager.getInstance(project).openFilesWithRemotes)
-        val configuredWorkspaces = ProjectRootManager.getInstance(project).contentRoots.filter { root ->
-            root.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL &&
+        val files = FileEditorManager.getInstance(project).openFilesWithRemotes.filter { it.isLocalLeanSource() }
+        owners.keys.retainAll(files.toSet())
+        val contentRoots = ProjectRootManager.getInstance(project).contentRoots
+            .filter { it.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL }
+        val configuredWorkspaces = contentRoots.filter { root ->
             PROJECT_FILES.any { root.findChild(it) != null }
         }.map { root -> LeanWorkspace.discoverDirectory(root.toNioPath(), root.toNioPath()) }
+        val libraryWorkspaces = files.mapNotNull { file ->
+            cacheOwner(file)?.let { LeanWorkspace(it.toNioPath(), true) } ?: workspaceFor(file)
+        }.filter { workspace ->
+            contentRoots.any { root ->
+                workspace.root().startsWith(root.toNioPath()) || root.toNioPath().startsWith(workspace.root())
+            }
+        }
         project.service<LeanProjectRoots>().ensureWorkspaces(
             (configuredWorkspaces + libraryWorkspaces).distinctBy { it.root() }
         )
@@ -128,20 +192,26 @@ internal class LeanLspProjectService(private val project: Project, private val s
         return LeanLspClientDescriptor(project, root, workspace)
     }
 
-    private fun workspacesFor(files: List<VirtualFile>): List<LeanWorkspace> {
-        val index = ProjectFileIndex.getInstance(project)
-        return files.filter {
-            it.isValid && it.fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL &&
-            it.extension == "lean" && index.isInContent(it)
-        }.map(::workspaceFor).distinctBy { it.root() }
-    }
-
     fun ensureOpenWorkspaces() {
         // Register the calling editor session before broadcasting to all sessions that have opened Lean files.
         project.service<LeanLspEditorSession>()
         scope.launch {
-            readAction { refreshLibraryWorkspaces() }
+            refreshLock.withLock {
+                val manager = LspClientManager.getInstance(project)
+                val rediscover = readAction {
+                    refreshLibraryWorkspaces()
+                    val files = FileEditorManager.getInstance(project).openFilesWithRemotes
+                    nativeLibrarySupport && manager.getClients(LeanLspIntegrationProvider::class.java).any { client ->
+                        val descriptor = client.descriptor as LeanLspClientDescriptor
+                        files.any(descriptor::needsRediscovery)
+                    }
+                }
+                // The public manager can only invalidate clients by provider. Reopen unsaved documents
+                // via normal startup when a client rejected a file before discovery completed.
+                if (rediscover) manager.stopClients(LeanLspIntegrationProvider::class.java)
+            }
             project.messageBus.syncPublisher(LeanWorkspaceListener.TOPIC).workspacesChanged()
+            if (!nativeLibrarySupport) project.service<LegacyLibraryDocuments>().update()
         }
     }
 

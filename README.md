@@ -59,7 +59,10 @@ a Lean comment. InfoView follows your editor font and theme. Its automatic openi
 
 Use the IDE's completion, Quick Documentation, Rename, Find Usages, and navigation actions in Lean files.
 The structure view and symbol search help you move through declarations; call hierarchy shows callers and callees.
-Lean and dependency sources are available under **External Libraries**.
+Lean and dependency sources are available under **External Libraries**. Open a discovered dependency
+such as a Mathlib file under `.lake/packages/` to use the owning workspace's Lean server and semantic
+colors. This works even when it's the first Lean file you open. Colors appear after source discovery
+and elaboration finish. Keep the dependency's build artifacts up to date if imports are missing.
 
 Semantic highlighting uses the token classifications supplied by Lean's language server. Colors for types,
 parameters, constructors, functions, fields, documentation markup, and other semantic tokens can be customized
@@ -156,7 +159,9 @@ bullet. You can find Lean commands through **Find Action** and assign shortcuts 
 - **InfoView's browser cannot start:** restart the IDE using its bundled runtime. On Linux, check for missing
   native libraries using the [JetBrains JCEF troubleshooting guide](https://support.jetbrains.com/hc/en-us/articles/40480679940882-JCEF-the-missing-libs-problem-on-Linux).
   The Toolchains, Modules, and Loogle tabs remain available when InfoView cannot start.
-- **A file outside the project has no language services:** add its directory as a project content root.
+- **A dependency has no semantic colors** — check that it appears under **External Libraries** and that
+  its imports are built or available from the Mathlib cache. Use **Restart Lean Servers** to refresh
+  source discovery. For an unrelated file outside the project, add its directory as a project content root.
 - **Language services disconnect in remote development:** a known IntelliJ synchronization issue can affect an open
   remote file after a backend save. **Restart Lean Servers** restores InfoView and editor language services.
 
@@ -181,6 +186,14 @@ To run the tests and check the plugin package:
 
 ```sh
 ./gradlew test verifyPluginStructure
+```
+
+On a POSIX host with `elan` and `tee` on the path, run the optional editor tests with an installed toolchain.
+They create a local Lake dependency, record LSP traffic, and check the editor's semantic colors before
+and after a server restart.
+
+```sh
+LEAN_LIBRARY_TEST_TOOLCHAIN=leanprover/lean4:v4.37.0 ./gradlew :test --tests plugin.lean.LeanLibraryHighlightingTest --rerun
 ```
 
 Run `./gradlew verifyPlugin` to check binary compatibility across the configured IDE versions.

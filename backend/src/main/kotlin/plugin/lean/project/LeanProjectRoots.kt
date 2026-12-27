@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import plugin.lean.language.LeanIcons
+import plugin.lean.lsp.LeanLspProjectService
 import plugin.lean.rpc.LeanConfiguration
 import plugin.lean.toolchain.LeanToolchainService
 import plugin.lean.toolchain.execute
@@ -73,7 +74,7 @@ internal class LeanProjectRoots(private val project: Project, scope: CoroutineSc
                 val results = workspaces.map { workspace ->
                     try {
                         val roots = discover(workspace, request.configuration)
-                        workspace to Result.success(LeanSourceLibrary(workspace.root(), roots))
+                        workspace to Result.success(LeanSourceLibrary(workspace, roots))
                     } catch (error: IOException) {
                         workspace to Result.failure<LeanSourceLibrary>(error)
                     }
@@ -157,7 +158,14 @@ internal class LeanProjectRoots(private val project: Project, scope: CoroutineSc
                     workspace.root(), arguments, configuration
                 )
                 val paths = LeanSourceRoots.parse(command.execute(30_000), workspace.root()).paths()
-                paths.mapNotNull(LocalFileSystem.getInstance()::refreshAndFindFileByNioFile)
+                // A separately registered root overrides its parent's exclusion in ProjectFileIndex.
+                // Never promote the cache itself or generated output from a custom LEAN_SRC_PATH.
+                paths.filterNot { path ->
+                    path.fileName?.toString() == LAKE_CACHE_DIRECTORY ||
+                        generateSequence(path) { it.parent }.any {
+                            it.fileName?.toString() == "build" && it.parent?.fileName?.toString() == LAKE_CACHE_DIRECTORY
+                        }
+                }.mapNotNull(LocalFileSystem.getInstance()::refreshAndFindFileByNioFile)
             } finally {
                 Files.deleteIfExists(script)
             }
@@ -181,6 +189,8 @@ internal class LeanProjectRoots(private val project: Project, scope: CoroutineSc
                 before?.sourceRoots.orEmpty(), after?.sourceRoots.orEmpty(), "Lean sources: $workspace"
             )
         }
+        // A restored editor can predate both its synthetic library and the first Lean client.
+        if (previous != current) project.service<LeanLspProjectService>().ensureOpenWorkspaces()
         for ((workspace, message) in errors) {
             if (failures[workspace] == message) continue
             NotificationGroupManager.getInstance().getNotificationGroup("Lean")
@@ -193,19 +203,33 @@ internal class LeanProjectRoots(private val project: Project, scope: CoroutineSc
     }
 }
 
-internal class LeanSourceLibrary(val workspace: Path, roots: List<VirtualFile>) :
-    SyntheticLibrary(workspace.toString(), ExcludeFileCondition { directory, name, root, _, _ ->
+internal class LeanSourceLibrary(val owner: LeanWorkspace, roots: List<VirtualFile>) :
+    SyntheticLibrary(owner.root().toString(), ExcludeFileCondition { directory, name, root, _, _ ->
         directory && name == LAKE_CACHE_DIRECTORY && !root.asBoolean
     }), ItemPresentation {
     private val sources = java.util.List.copyOf(roots)
+    val workspace: Path get() = owner.root()
     override fun getSourceRoots(): Collection<VirtualFile> = sources
+
+    // SyntheticLibrary.contains ignores its exclusion condition. A nested cache can itself contain
+    // a source registered by another workspace, so checking isInLibrarySource alone is insufficient.
+    fun containsSource(file: VirtualFile): Boolean {
+        var directory = file.parent
+        while (directory != null) {
+            if (directory in sources) return true
+            if (directory.name == LAKE_CACHE_DIRECTORY) return false
+            directory = directory.parent
+        }
+        return false
+    }
+
     override fun getPresentableText() = "Lean sources (${workspace.fileName})"
     override fun getLocationString() = workspace.toString()
     override fun getIcon(unused: Boolean) = LeanIcons.LEAN
     override fun equals(other: Any?): Boolean =
-        other is LeanSourceLibrary && workspace == other.workspace && sources == other.sources
+        other is LeanSourceLibrary && owner == other.owner && sources == other.sources
 
-    override fun hashCode() = 31 * workspace.hashCode() + sources.hashCode()
+    override fun hashCode() = 31 * owner.hashCode() + sources.hashCode()
 }
 
 internal class LeanProjectRootsProvider : AdditionalLibraryRootsProvider() {
@@ -228,7 +252,7 @@ internal class LeanCacheExcludePolicy(private val project: Project) : DirectoryI
 private val LAKE_FILES = listOf("lakefile.lean", "lakefile.toml")
 private const val LAKE_CACHE_DIRECTORY = ".lake"
 
-private fun VirtualFile.isLakeDirectory(): Boolean =
+internal fun VirtualFile.isLakeDirectory(): Boolean =
     isValid && isDirectory && fileSystem.protocol == StandardFileSystems.FILE_PROTOCOL &&
     LAKE_FILES.any { findChild(it)?.isDirectory == false }
 

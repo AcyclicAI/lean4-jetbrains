@@ -4,9 +4,9 @@ import com.intellij.execution.ExecutionException
 import com.intellij.execution.process.OSProcessHandler
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
+import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.StandardFileSystems
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientDescriptor
@@ -38,6 +38,10 @@ import plugin.lean.toolchain.LeanToolchainHost
 import plugin.lean.tooling.LeanWorkspace
 import plugin.lean.tooling.lsp.ObservedLspProcess
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+// 261 and 262 check project content before consulting the descriptor, including on server startup.
+internal val nativeLibrarySupport: Boolean get() = ApplicationInfo.getInstance().build.baselineVersion >= 263
 
 internal class LeanLspIntegrationProvider : LspIntegrationProvider {
     override fun createWidgetItem(lspClient: LspClient, currentFile: VirtualFile?) =
@@ -65,11 +69,20 @@ internal class LeanLspClientDescriptor(
 
     private var highlighting: HighlightingSession? = null
 
+    // IDEA remembers a negative answer for this client's lifetime, even across roots changes.
+    private val rejected = ConcurrentHashMap.newKeySet<String>()
+
+    fun owns(file: VirtualFile) = project.service<LeanLspProjectService>().workspaceFor(file) == workspace
+
     override fun isSupportedFile(file: VirtualFile): Boolean {
-        if (file.extension != "lean" || file.fileSystem.protocol != StandardFileSystems.FILE_PROTOCOL) return false
-        val owner = project.service<LeanLspProjectService>().workspaceFor(file)
-        return owner.root() == workspace.root()
+        if (file.extension != "lean") return false
+        val supported = owns(file)
+        if (nativeLibrarySupport && !supported) rejected.add(file.path)
+        return supported
     }
+
+    fun needsRediscovery(file: VirtualFile) = file.path in rejected && owns(file)
+
     override fun getLanguageId(file: VirtualFile) = "lean4"
 
     override fun createInitializationOptions(): Any = mapOf("hasWidgets" to true)
@@ -133,6 +146,9 @@ internal class LeanLspClientDescriptor(
             }
         )
         return object : OSProcessHandler(observed, started.command, Charsets.UTF_8) {
+            // IntelliJ needs the underlying OS process to stop the Lake worker tree on restart.
+            override fun killProcessTree(process: Process) = super.killProcessTree(started.process)
+
             override fun readerOptions(): BaseOutputReader.Options = object : BaseOutputReader.Options() {
                 override fun policy(): BaseDataReader.SleepingPolicy = forMostlySilentProcess().policy()
                 override fun splitToLines(): Boolean = false
@@ -152,6 +168,10 @@ internal class LeanLspClientDescriptor(
         val notifications = object : LspServerNotificationsHandler by handler {
             // The transport observer publishes normalized snapshots before LSP4j discards Lean's extension fields.
             override fun publishDiagnostics(params: PublishDiagnosticsParams) = Unit
+
+            override fun refreshSemanticTokens() = handler.refreshSemanticTokens().also {
+                project.getServiceIfCreated(LegacyLibraryDocuments::class.java)?.refresh(id)
+            }
 
             override fun refreshInlayHints() = handler.refreshInlayHints().also {
                 project.service<LeanInlayService>().refresh(id)
