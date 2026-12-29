@@ -32,11 +32,22 @@ and import optimization require support from its language server.
 
 ### Installation
 
-1. [Build the plugin](#building-the-plugin) to produce its ZIP archive.
+**From a custom plugin repository (GitHub Releases):**
+
+1. In the IDE, open **Settings → Plugins**, choose **Manage Plugin Repositories…** from the gear menu, and add:
+   `https://github.com/AcyclicAI/lean4-jetbrains/releases/latest/download/updatePlugins.xml`
+2. Search for **Lean 4** in the Marketplace tab and click **Install**.
+
+**From a local build:**
+
+1. [Build the plugin](#building-the-plugin) to produce `build/distributions/lean4-jetbrains.zip`.
 2. In the IDE, open **Settings → Plugins**, choose **Install Plugin from Disk** from the gear menu, and select the ZIP.
-3. Open your project directory. For Lake projects, choose the folder containing `lakefile.lean` or `lakefile.toml`.
-4. Open **Settings → Languages & Frameworks → Lean** and use **Inspect** to check the active toolchain.
-5. Open a `.lean` file to start language services. InfoView opens automatically for the first selected Lean file.
+
+After installing:
+
+1. Open your project directory. For Lake projects, choose the folder containing `lakefile.lean` or `lakefile.toml`.
+2. Open **Settings → Languages & Frameworks → Lean** and use **Inspect** to check the active toolchain.
+3. Open a `.lean` file to start language services. InfoView opens automatically for the first selected Lean file.
 
 To create a project, choose **New Project → Lean 4**. Keep **Automatic** to use the toolchain elan selects
 at that location, or choose a specific version. If you need a version you haven’t installed, choose
@@ -175,9 +186,11 @@ Use JDK 21 and the Gradle wrapper:
 ./gradlew buildPlugin
 ```
 
-The installable ZIP is written to `build/distributions`. On Windows, use `gradlew.bat`.
+The installable ZIP is written to `build/distributions/lean4-jetbrains.zip`. On Windows, use `gradlew.bat`.
 GitHub Actions builds the plugin on pushes and pull requests. The ZIP is also available as the `plugin.lean`
 artifact of a successful **Build** workflow run in the repository's **Actions** tab.
+Pushing a `v*` tag (for example `v0.1.3` or `v0.1.3-rc1`) publishes a GitHub Release containing
+`lean4-jetbrains.zip` and `updatePlugins.xml` for direct installation in JetBrains IDEs.
 Gradle manages the IDE SDK and Node.js/npm used to generate the bundled InfoView assets.
 The installed plugin runs InfoView in the IDE's browser runtime and does not need Node.js.
 Building the plugin and running unit tests do not require an installed Lean toolchain or elan.

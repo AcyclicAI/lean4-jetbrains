@@ -10,7 +10,10 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  PLUGIN_ZIP: lean4-jetbrains.zip
 
 jobs:
   build:
@@ -32,13 +35,15 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Build and test
-        run: ./gradlew --no-daemon test buildPlugin verifyPluginStructure
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: ./gradlew --no-daemon test buildPlugin verifyPluginStructure ${RELEASE_TAG:+"-PpluginVersion=$RELEASE_TAG"}
 
       - name: Upload plugin
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: plugin.lean
-          path: build/distributions/*.zip
+          path: build/distributions/${{ env.PLUGIN_ZIP }}
           if-no-files-found: error
           compression-level: 0
 
@@ -49,3 +54,45 @@ jobs:
           name: test-reports
           path: '**/build/reports/tests/'
           if-no-files-found: ignore
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TARGET_REPO: ${{ github.repository }}
+      RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out template
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download plugin
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugin.lean
+          path: dist
+
+      - name: Render updatePlugins.xml
+        uses: chuhlomin/render-template@c7bbd9cfdcdfe6ad595c5185286862c6f22567b4 # v1.13
+        with:
+          template: .github/updatePlugins.xml.tmpl
+          result_path: dist/updatePlugins.xml
+          vars: |
+            tag: "${{ github.ref_name }}"
+            downloadUrl: "https://github.com/${{ env.TARGET_REPO }}/releases/download/${{ github.ref_name }}/${{ env.PLUGIN_ZIP }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          repository: ${{ env.TARGET_REPO }}
+          token: ${{ env.RELEASE_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/${{ env.PLUGIN_ZIP }}
+            dist/updatePlugins.xml

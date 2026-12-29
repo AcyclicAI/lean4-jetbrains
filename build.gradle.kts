@@ -18,6 +18,16 @@ configure(listOf(project(":shared"), project(":frontend"), project(":backend")))
     apply(plugin = "org.jetbrains.kotlin.plugin.serialization")
 }
 
+val pluginVersionOverride = providers.gradleProperty("pluginVersion").orNull
+    ?.removePrefix("v")
+    ?.takeIf { it.isNotBlank() }
+
+if (pluginVersionOverride != null) {
+    allprojects {
+        version = pluginVersionOverride
+    }
+}
+
 allprojects {
     plugins.withId("org.jetbrains.kotlin.jvm") {
         extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
@@ -76,6 +86,12 @@ intellijPlatform {
                 useInstaller = platform != IntelliJPlatformType.Rider
             }
         }
+    }
+}
+
+tasks {
+    buildPlugin {
+        archiveFileName.set("lean4-jetbrains.zip")
     }
 }
 
