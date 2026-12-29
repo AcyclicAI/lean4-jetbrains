@@ -19,7 +19,6 @@ configure(listOf(project(":shared"), project(":frontend"), project(":backend")))
 }
 
 val pluginVersionOverride = providers.gradleProperty("pluginVersion").orNull
-    ?.removePrefix("v")
     ?.takeIf { it.isNotBlank() }
 
 if (pluginVersionOverride != null) {

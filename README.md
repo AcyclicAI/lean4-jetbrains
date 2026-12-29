@@ -191,6 +191,9 @@ GitHub Actions builds the plugin on pushes and pull requests. The ZIP is also av
 artifact of a successful **Build** workflow run in the repository's **Actions** tab.
 Pushing a `v*` tag (for example `v0.1.3` or `v0.1.3-rc1`) publishes a GitHub Release containing
 `lean4-jetbrains.zip` and `updatePlugins.xml` for direct installation in JetBrains IDEs.
+Pushing a branch ending with `preview` (for example `<tag>/preview` such as `lake-semantic/preview`)
+publishes or overwrites a preview prerelease tagged `<tag>` with version `<tag>` (available at
+`https://github.com/AcyclicAI/lean4-jetbrains/releases/download/<tag>/updatePlugins.xml`).
 Gradle manages the IDE SDK and Node.js/npm used to generate the bundled InfoView assets.
 The installed plugin runs InfoView in the IDE's browser runtime and does not need Node.js.
 Building the plugin and running unit tests do not require an installed Lean toolchain or elan.
