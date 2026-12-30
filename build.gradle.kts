@@ -18,14 +18,8 @@ configure(listOf(project(":shared"), project(":frontend"), project(":backend")))
     apply(plugin = "org.jetbrains.kotlin.plugin.serialization")
 }
 
-val pluginVersionOverride = providers.gradleProperty("pluginVersion").orNull
-    ?.takeIf { it.isNotBlank() }
-
-if (pluginVersionOverride != null) {
-    allprojects {
-        version = pluginVersionOverride
-    }
-}
+val pluginSinceBuild = "261.26222"
+val pluginUntilBuild = "263.*"
 
 allprojects {
     plugins.withId("org.jetbrains.kotlin.jvm") {
@@ -63,8 +57,8 @@ intellijPlatform {
     pluginInstallationTarget = SplitModeAware.PluginInstallationTarget.BOTH
     pluginConfiguration {
         ideaVersion {
-            sinceBuild = "261.26222"
-            untilBuild = "263.*"
+            sinceBuild = pluginSinceBuild
+            untilBuild = pluginUntilBuild
         }
     }
     pluginVerification {
@@ -88,8 +82,55 @@ intellijPlatform {
     }
 }
 
+val syncUpdatePluginsTemplate = tasks.register("syncUpdatePluginsTemplate") {
+    group = "build"
+    description = "Synchronizes plugin version and IDE compatibility in .github/updatePlugins.xml.tmpl."
+
+    val templateFile = layout.projectDirectory.file(".github/updatePlugins.xml.tmpl").asFile
+    val pluginVersion = project.version.toString()
+    val sinceBuild = pluginSinceBuild
+    val untilBuild = pluginUntilBuild
+    val versionRegex = Regex("""(<plugin\b[^>]*?\bversion=")([^"]*)(")""")
+    val ideaVersionRegex = Regex("""<idea-version\s+since-build="[^"]*"\s+until-build="[^"]*"\s*/>""")
+    val expectedIdeaVersion = """<idea-version since-build="$sinceBuild" until-build="$untilBuild"/>"""
+
+    outputs.upToDateWhen {
+        templateFile.isFile && templateFile.readText().let { content ->
+            versionRegex.find(content)?.groupValues?.get(2) == pluginVersion &&
+                ideaVersionRegex.find(content)?.value == expectedIdeaVersion
+        }
+    }
+
+    doLast {
+        if (!templateFile.isFile) {
+            throw GradleException("Missing updatePlugins.xml template: ${templateFile.absolutePath}")
+        }
+        val original = templateFile.readText()
+        val versionMatch = versionRegex.find(original)
+            ?: throw GradleException("Could not find plugin version attribute in ${templateFile.absolutePath}")
+        val withVersion = original.replaceRange(
+            versionMatch.range,
+            "${versionMatch.groupValues[1]}$pluginVersion${versionMatch.groupValues[3]}"
+        )
+        val ideaVersionMatch = ideaVersionRegex.find(withVersion)
+            ?: throw GradleException("Could not find <idea-version .../> element in ${templateFile.absolutePath}")
+        val updated = withVersion.replaceRange(ideaVersionMatch.range, expectedIdeaVersion)
+
+        if (updated != original) {
+            templateFile.writeText(updated)
+        }
+    }
+}
+
+allprojects {
+    tasks.matching { it.name in setOf("assemble", "build", "processResources", "patchPluginXml") }.configureEach {
+        dependsOn(syncUpdatePluginsTemplate)
+    }
+}
+
 tasks {
     buildPlugin {
+        dependsOn(syncUpdatePluginsTemplate)
         archiveFileName.set("lean4-jetbrains.zip")
     }
 }

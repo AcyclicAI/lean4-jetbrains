@@ -22,7 +22,6 @@ jobs:
     outputs:
       should_release: ${{ steps.release-meta.outputs.should_release }}
       tag: ${{ steps.release-meta.outputs.tag }}
-      version: ${{ steps.release-meta.outputs.version }}
       prerelease: ${{ steps.release-meta.outputs.prerelease }}
     steps:
       - name: Check out sources
@@ -37,25 +36,21 @@ jobs:
         run: |
           should_release=false
           tag=""
-          version=""
           prerelease=false
 
           if [[ "$REF" == refs/tags/v* && -n "${REF_NAME#v}" ]]; then
             should_release=true
             tag="$REF_NAME"
-            version="${REF_NAME#v}"
             [[ "$REF_NAME" == *-* ]] && prerelease=true
           elif [[ ("$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch") && "$REF" == refs/heads/* && "$REF_NAME" == *preview ]]; then
             should_release=true
             tag="${REF_NAME%/preview}"
-            version="$tag"
             prerelease=true
           fi
 
           {
             echo "should_release=$should_release"
             echo "tag=$tag"
-            echo "version=$version"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
@@ -71,9 +66,7 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Build and test
-        env:
-          PLUGIN_VERSION: ${{ steps.release-meta.outputs.version }}
-        run: ./gradlew --no-daemon test buildPlugin verifyPluginStructure ${PLUGIN_VERSION:+"-PpluginVersion=$PLUGIN_VERSION"}
+        run: ./gradlew --no-daemon test buildPlugin verifyPluginStructure
 
       - name: Upload plugin
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -82,6 +75,14 @@ jobs:
           path: build/distributions/${{ env.PLUGIN_ZIP }}
           if-no-files-found: error
           compression-level: 0
+
+      - name: Upload updatePlugins template
+        if: steps.release-meta.outputs.should_release == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-plugins-template
+          path: .github/updatePlugins.xml.tmpl
+          if-no-files-found: error
 
       - name: Upload test reports
         if: always()
@@ -102,22 +103,24 @@ jobs:
       TARGET_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Check out template
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
       - name: Download plugin
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plugin.lean
           path: dist
 
+      - name: Download updatePlugins template
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-plugins-template
+          path: dist-template
+
       - name: Render updatePlugins.xml
         uses: chuhlomin/render-template@c7bbd9cfdcdfe6ad595c5185286862c6f22567b4 # v1.13
         with:
-          template: .github/updatePlugins.xml.tmpl
+          template: dist-template/updatePlugins.xml.tmpl
           result_path: dist/updatePlugins.xml
           vars: |
-            version: "${{ needs.build.outputs.version }}"
             downloadUrl: "https://github.com/${{ env.TARGET_REPO }}/releases/download/${{ needs.build.outputs.tag }}/${{ env.PLUGIN_ZIP }}"
 
       - name: Publish GitHub Release
